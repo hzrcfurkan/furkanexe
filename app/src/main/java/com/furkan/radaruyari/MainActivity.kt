@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var list: LinearLayout
     private lateinit var testRes: TextView
+    private lateinit var diag: TextView
     private val h = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var dp = 1f
@@ -60,6 +61,19 @@ class MainActivity : Activity() {
         text("Xiaomi/Poco için şart: uygulama bilgisinde Otomatik başlatma AÇIK, Pil tasarrufu \"Kısıtlama yok\".")
         btn("Uygulama bilgisi (pil / otomatik başlatma)") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+
+        head("Android Auto testi")
+        text("Android Auto'ya bağlıyken (araç dururken) Google Maps arabada açıkken bu düğmeye bas, birkaç saniye sonra sonuç aşağıda çıkar. \"Ekran 1 görüntüsü: ALINDI\" gibi telefon dışında bir ekran görürsen araba ekranı okunabiliyor demektir.")
+        btn("Tanılamayı çalıştır") { Prefs.get(this).edit().putBoolean("diag_req", true).apply() }
+        diag = text("")
+        btn("Araba ekranının görüntüsünü yakala") {
+            Prefs.get(this).edit().putBoolean("frame_req", true).apply()
+        }
+        btn("Yakalanan görüntüden simge tanıt") {
+            val f = java.io.File(filesDir, "frame.png")
+            if (f.exists()) startActivity(Intent(this, CalibrateActivity::class.java).setData(Uri.fromFile(f)))
+            else testRes.text = "Henüz yakalanan görüntü yok."
         }
 
         head("2. Simgeyi tanıt")
@@ -124,6 +138,8 @@ class MainActivity : Activity() {
             if (st.isNotEmpty()) append(st)
             if (last != null) append("\nSon uyarı: ").append(last)
         }
+        val fi = p.getString("frame_info", null)
+        diag.text = (p.getString("diag", "") ?: "") + (if (fi != null) "Yakalanan görüntü: $fi" else "")
     }
 
     private fun renderTemplates() {

@@ -92,8 +92,11 @@ class RadarService : AccessibilityService() {
         val p = Prefs.get(this)
         val pm = getSystemService(PowerManager::class.java)
         val enabled = p.getBoolean("enabled", true)
-        val mapsOn = enabled && pm.isInteractive && mapsVisible()
-        keepScreen(mapsOn && p.getBoolean("keep_on", true))
+        if (p.getBoolean("diag_req", false)) { p.edit().putBoolean("diag_req", false).apply(); runDiag() }
+        val disp = if (enabled) mapsDisplay() else -1
+        // Telefonun kendi ekranı kapalıyken sadece araba (Android Auto) ekranı okunabilir
+        val mapsOn = disp >= 0 && (disp != Display.DEFAULT_DISPLAY || pm.isInteractive)
+        keepScreen(mapsOn && disp == Display.DEFAULT_DISPLAY && p.getBoolean("keep_on", true))
 
         if (!enabled) { status("Uyarılar kapalı"); return }
         if (!mapsOn) {
@@ -106,11 +109,14 @@ class RadarService : AccessibilityService() {
             tplVer = ver
             templates = Detector.loadTemplates(Prefs.tplDir(this))
         }
-        if (templates.isEmpty()) { status("Önce uygulamadan simge tanıt"); return }
+        if (templates.isEmpty() && !p.getBoolean("frame_req", false)) {
+            status("Önce simge tanıt (Maps ekran $disp'de görünüyor)"); return
+        }
         if (busy) return
         busy = true
+        val saveFrame = p.getBoolean("frame_req", false)
         try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, exec, object : TakeScreenshotCallback {
+            takeScreenshot(disp, exec, object : TakeScreenshotCallback {
                 override fun onSuccess(res: ScreenshotResult) {
                     try {
                         val hb = res.hardwareBuffer
@@ -118,6 +124,9 @@ class RadarService : AccessibilityService() {
                         val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
                         hw?.recycle()
                         hb.close()
+                        if (bmp != null && saveFrame) {
+                            saveFrameFile(bmp, disp)
+                        }
                         if (bmp != null) {
                             val r = Detector.detect(bmp, templates)
                             bmp.recycle()
@@ -132,7 +141,7 @@ class RadarService : AccessibilityService() {
 
                 override fun onFailure(code: Int) {
                     busy = false
-                    status("Ekran okunamadı (kod $code)")
+                    status("Ekran $disp okunamadı (kod $code)")
                 }
             })
         } catch (e: Throwable) {
@@ -183,15 +192,76 @@ class RadarService : AccessibilityService() {
         focusReq = null
     }
 
-    private fun mapsVisible(): Boolean {
+    /** Google Maps'in göründüğü ekran: önce araba (Android Auto) ekranı, yoksa telefon. Yoksa -1. */
+    private fun mapsDisplay(): Int {
+        var phone = false
         try {
-            for (w in windows) {
-                if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    w.root?.packageName == Prefs.MAPS
-                ) return true
+            val all = windowsOnAllDisplays
+            for (i in 0 until all.size()) {
+                val id = all.keyAt(i)
+                for (w in all.valueAt(i)) {
+                    val pkg = try { w.root?.packageName?.toString() } catch (_: Throwable) { null }
+                    if (pkg == Prefs.MAPS) {
+                        if (id != Display.DEFAULT_DISPLAY) return id
+                        if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) phone = true
+                    }
+                }
             }
         } catch (_: Throwable) {}
-        return try { rootInActiveWindow?.packageName == Prefs.MAPS } catch (_: Throwable) { false }
+        if (phone) return Display.DEFAULT_DISPLAY
+        return try {
+            if (rootInActiveWindow?.packageName == Prefs.MAPS) Display.DEFAULT_DISPLAY else -1
+        } catch (_: Throwable) { -1 }
+    }
+
+    /** Tanılama: tüm ekranları, her ekrandaki uygulamaları ve ekran görüntüsü alınıp alınamadığını kaydeder. */
+    private fun runDiag() {
+        val sb = StringBuilder()
+        sb.append(java.text.DateFormat.getTimeInstance().format(java.util.Date())).append("\n")
+        val dm = getSystemService(android.hardware.display.DisplayManager::class.java)
+        val displays = dm.displays
+        for (d in displays) {
+            sb.append("Ekran ${d.displayId}: ${d.name} ${d.mode.physicalWidth}x${d.mode.physicalHeight}\n")
+        }
+        try {
+            val all = windowsOnAllDisplays
+            for (i in 0 until all.size()) {
+                val pkgs = all.valueAt(i).mapNotNull { w ->
+                    try { w.root?.packageName?.toString() } catch (_: Throwable) { null }
+                }.distinct()
+                sb.append("Ekran ${all.keyAt(i)} uygulamaları: ${pkgs.joinToString().ifEmpty { "(görünmüyor)" }}\n")
+            }
+        } catch (e: Throwable) { sb.append("Pencere listesi alınamadı: ${e.message}\n") }
+        val p = Prefs.get(this)
+        p.edit().putString("diag", sb.toString()).apply()
+        for (d in displays) {
+            val id = d.displayId
+            try {
+                takeScreenshot(id, exec, object : TakeScreenshotCallback {
+                    override fun onSuccess(res: ScreenshotResult) {
+                        res.hardwareBuffer.close()
+                        appendDiag("Ekran $id görüntüsü: ALINDI ✓")
+                    }
+                    override fun onFailure(code: Int) { appendDiag("Ekran $id görüntüsü: alınamadı (kod $code)") }
+                })
+            } catch (e: Throwable) { appendDiag("Ekran $id görüntüsü: hata ${e.message}") }
+        }
+    }
+
+    @Synchronized private fun appendDiag(line: String) {
+        val p = Prefs.get(this)
+        p.edit().putString("diag", (p.getString("diag", "") ?: "") + line + "\n").apply()
+    }
+
+    private fun saveFrameFile(bmp: Bitmap, disp: Int) {
+        try {
+            java.io.FileOutputStream(java.io.File(filesDir, "frame.png")).use {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            Prefs.get(this).edit().putBoolean("frame_req", false)
+                .putString("frame_info", "Ekran $disp, ${bmp.width}x${bmp.height}, " +
+                    java.text.DateFormat.getTimeInstance().format(java.util.Date())).apply()
+        } catch (_: Throwable) {}
     }
 
     /** Maps açıkken ekranın kendiliğinden kapanmasını engelleyen görünmez 1 piksellik katman. */

@@ -1,11 +1,16 @@
 package com.furkan.radaruyari
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.bluetooth.BluetoothManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,12 +18,18 @@ import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity() {
@@ -26,16 +37,25 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var svcState: TextView
     private lateinit var status: TextView
-    private lateinit var list: LinearLayout
+    private lateinit var permState: TextView
+    private lateinit var dataState: TextView
+    private lateinit var btList: LinearLayout
+    private lateinit var mineList: LinearLayout
+    private lateinit var tplList: LinearLayout
     private lateinit var testRes: TextView
     private lateinit var diag: TextView
+    private lateinit var manualSw: Switch
     private val h = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var dp = 1f
+    private var localDb: CameraDb? = null
 
     private val refresher = object : Runnable {
         override fun run() { refreshStatus(); h.postDelayed(this, 1000) }
     }
+
+    private fun db(): CameraDb = RadarService.instance?.db
+        ?: localDb ?: CameraDb(this).also { it.load(); localDb = it }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,59 +64,96 @@ class MainActivity : Activity() {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (16 * dp).toInt()
-            setPadding(pad, pad, pad, (40 * dp).toInt())
+            setPadding(pad, pad, pad, (48 * dp).toInt())
         }
         setContentView(ScrollView(this).apply { addView(root) })
 
         head("Radar Uyarı", 26f)
-        text("Google Maps ekrandayken polis/radar simgesi göründüğü an sesli uyarır. Ekran görüntüleri sadece telefonda, bellekte işlenir; kaydedilmez, gönderilmez.")
-
-        head("Durum")
+        text("Android Auto'da Google Maps açıkken arka planda çalışır; radar ve polis noktalarını önceden araba hoparlöründen söyler.")
         svcState = text("")
         status = text("")
+        manualSw = switch("Şimdi başlat (Bluetooth beklemeden)", p.getBoolean("manual", false)) {
+            p.edit().putBoolean("manual", it).apply()
+        }
 
-        head("1. Erişilebilirlik iznini aç")
-        text("Açılan listede \"Radar Uyarı\"ya girip aç. Xiaomi'de \"Yüklü uygulamalar\" altında olabilir.")
-        btn("Erişilebilirlik ayarlarını aç") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        text("Xiaomi/Poco için şart: uygulama bilgisinde Otomatik başlatma AÇIK, Pil tasarrufu \"Kısıtlama yok\".")
-        btn("Uygulama bilgisi (pil / otomatik başlatma)") {
+        head("Kurulum")
+        permState = text("")
+        btn("1) Erişilebilirlik iznini aç") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        text("Listede \"Radar Uyarı\"yı bul ve aç (Xiaomi'de \"Yüklü uygulamalar\" altında).")
+        btn("2) Konum, Bluetooth ve bildirim izni ver") { askBasicPerms() }
+        btn("3) Konum: \"Her zaman izin ver\" seç") { askBackground() }
+        text("Açılan ekranda \"Her zaman izin ver\"i seç; yoksa telefon kilitliyken uyarı gelmez.")
+        btn("4) Pil: kısıtlama yok + otomatik başlatma") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
+        text("Xiaomi/Poco için şart: Pil tasarrufu → \"Kısıtlama yok\", Otomatik başlatma → açık.")
 
-        head("Android Auto testi")
-        text("Android Auto'ya bağlıyken (araç dururken) Google Maps arabada açıkken bu düğmeye bas, birkaç saniye sonra sonuç aşağıda çıkar. \"Ekran 1 görüntüsü: ALINDI\" gibi telefon dışında bir ekran görürsen araba ekranı okunabiliyor demektir.")
-        btn("Tanılamayı çalıştır") { Prefs.get(this).edit().putBoolean("diag_req", true).apply() }
-        diag = text("")
-        btn("Araba ekranının görüntüsünü yakala") {
-            Prefs.get(this).edit().putBoolean("frame_req", true).apply()
+        head("Arabanın Bluetooth'u")
+        text("Arabaya bağlanınca kendiliğinden başlaması için arabanın Bluetooth adını işaretle (Android Auto da bu bağlantıyı kullanır).")
+        btList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(btList)
+
+        head("Uyarı mesafesi")
+        val rg = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val cur = p.getInt("far_m", 1000)
+        for (m in listOf(500, 800, 1000, 1500)) {
+            rg.addView(RadioButton(this).apply {
+                text = when (m) { 1000 -> "1 km"; 1500 -> "1,5 km"; else -> "$m m" }
+                id = m; isChecked = m == cur
+            })
         }
+        rg.setOnCheckedChangeListener { _, id -> p.edit().putInt("far_m", id).apply() }
+        root.addView(rg)
+        text("İlk uyarı bu mesafede, ikinci uyarı 300 m kala gelir.")
+
+        head("Radar verisi")
+        dataState = text("")
+        btn("Şimdi güncelle") {
+            if (RadarService.instance != null) {
+                p.edit().putBoolean("osm_req", true).apply()
+            } else {
+                p.edit().putString("osm_msg", "İndiriliyor…").apply()
+                Thread {
+                    val msg = try {
+                        val n = db().downloadOsm()
+                        p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n).apply()
+                        "$n nokta indirildi"
+                    } catch (e: Throwable) { e.message ?: "hata" }
+                    p.edit().putString("osm_msg", msg).apply()
+                }.start()
+            }
+        }
+
+        head("Kaydettiğim noktalar")
+        text("Seyyar radar/polis gördüğün yeri, bildirimdeki \"Polis noktası kaydet\" düğmesiyle (güvenli olduğunda) kaydedebilirsin. Bir dahaki geçişte önceden uyarır.")
+        mineList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(mineList)
+
+        head("Ses")
+        btn("Sesi dene") { sayTest() }
+        switch("Uyarılar açık", p.getBoolean("enabled", true)) { p.edit().putBoolean("enabled", it).apply() }
+
+        head("Google simgesi takibi (deneme)")
+        text("İsteğe bağlı. Telefonun izin verirse Google Maps'teki polis simgesini Android Auto ekranından okur, göründüğü an uyarır ve o yeri kendiliğinden kaydeder. İzin vermezse konum bazlı uyarı yine çalışır.")
+        text("Önce test: Android Auto'ya bağlıyken (araç dururken) Maps açıkken bas. Telefon dışında bir ekran için \"ALINDI ✓\" görürsen çalışıyor demektir.")
+        btn("Tanılamayı çalıştır") { p.edit().putBoolean("diag_req", true).apply() }
+        diag = text("")
+        btn("Araba ekranının görüntüsünü yakala") { p.edit().putBoolean("frame_req", true).apply() }
         btn("Yakalanan görüntüden simge tanıt") {
-            val f = java.io.File(filesDir, "frame.png")
+            val f = File(filesDir, "frame.png")
             if (f.exists()) startActivity(Intent(this, CalibrateActivity::class.java).setData(Uri.fromFile(f)))
             else testRes.text = "Henüz yakalanan görüntü yok."
         }
-
-        head("2. Simgeyi tanıt")
-        text("Google Maps'te polis simgesi göründüğünde (araç dururken) telefonun ekran görüntüsünü al. Sonra buradan o görüntüyü seç ve simgeye dokun. Radar/kamera simgesi ve gece görünümü için ayrı ayrı tanıtabilirsin.")
-        btn("Ekran görüntüsünden simge tanıt") { pick(REQ_CAL) }
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(list)
-
-        head("3. Dene")
-        text("Simgenin göründüğü başka bir ekran görüntüsü seç; uygulama bulabiliyor mu bak. Simgenin olmadığı bir görüntüde de dene, puan eşiğin altında kalmalı.")
-        btn("Ekran görüntüsünde test et") { pick(REQ_TEST) }
+        btn("Telefon ekran görüntüsünden simge tanıt") { pick(REQ_CAL) }
+        tplList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(tplList)
+        btn("Bir ekran görüntüsünde test et") { pick(REQ_TEST) }
         testRes = text("")
-        btn("Sesi dene") { sayTest() }
-
-        head("Ayarlar")
-        switch("Uyarılar açık", p.getBoolean("enabled", true)) { p.edit().putBoolean("enabled", it).apply() }
-        switch("Maps açıkken ekranı açık tut", p.getBoolean("keep_on", true)) { p.edit().putBoolean("keep_on", it).apply() }
         val thrTv = text("")
-        fun thrText(v: Int) { thrTv.text = "Eşik: %.2f  (yanlış uyarı çok olursa artır, simgeyi kaçırırsa azalt)".format(v / 100f) }
+        fun thrText(v: Int) { thrTv.text = "Simge eşiği: %.2f (yanlış uyarı olursa artır, kaçırırsa azalt)".format(v / 100f) }
         thrText(p.getInt("thr", 80))
         root.addView(SeekBar(this).apply {
-            max = 35
-            progress = p.getInt("thr", 80) - 60
+            max = 35; progress = p.getInt("thr", 80) - 60
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
                     p.edit().putInt("thr", v + 60).apply(); thrText(v + 60)
@@ -105,54 +162,148 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
-
-        head("Nasıl kullanılır")
-        text("Android Auto'ya bağlandıktan sonra telefonda da Google Maps'i aç ve navigasyonu başlat. Telefon ekranı açık kalmalı (uygulama Maps açıkken ekranın kapanmasını engeller). Telefonu şarja tak. Simge ekranda ilk göründüğünde araba hoparlöründen uyarı gelir.")
+        switch("Görülen polis simgelerini noktalarıma ekle", p.getBoolean("learn", true)) { p.edit().putBoolean("learn", it).apply() }
+        switch("Telefonda Maps açıkken ekranı açık tut", p.getBoolean("keep_on", true)) { p.edit().putBoolean("keep_on", it).apply() }
+        switch("O sırada ekran parlaklığını en düşüğe indir", p.getBoolean("dim", true)) { p.edit().putBoolean("dim", it).apply() }
     }
 
     override fun onResume() {
         super.onResume()
-        renderTemplates()
+        manualSw.isChecked = Prefs.get(this).getBoolean("manual", false)
+        renderBt(); renderMine(); renderTemplates()
         h.post(refresher)
     }
 
-    override fun onPause() {
-        h.removeCallbacks(refresher)
-        super.onPause()
-    }
+    override fun onPause() { h.removeCallbacks(refresher); super.onPause() }
+    override fun onDestroy() { tts?.shutdown(); super.onDestroy() }
 
-    override fun onDestroy() {
-        tts?.shutdown()
-        super.onDestroy()
-    }
+    // ---------- durum ----------
+
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     private fun refreshStatus() {
         val on = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             ?.contains("$packageName/") == true
-        svcState.text = if (on) "✓ Servis çalışıyor" else "✗ Servis kapalı: 1. adımdaki izni aç"
+        svcState.text = if (on) "✓ Servis çalışıyor" else "✗ Servis kapalı: Kurulum 1. adım"
         svcState.setTextColor(if (on) 0xFF00A05A.toInt() else 0xFFE4002B.toInt())
         val p = Prefs.get(this)
-        val st = p.getString("status", "") ?: ""
         val last = p.getString("last_alert", null)
-        status.text = buildString {
-            if (st.isNotEmpty()) append(st)
-            if (last != null) append("\nSon uyarı: ").append(last)
-        }
+        status.text = (p.getString("status", "") ?: "") + (if (last != null) "\nSon uyarı: $last" else "")
+
+        fun mark(b: Boolean) = if (b) "✓" else "✗"
+        val bt = Build.VERSION.SDK_INT < 31 || granted(Manifest.permission.BLUETOOTH_CONNECT)
+        val nt = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
+        permState.text = "${mark(on)} Erişilebilirlik   ${mark(granted(Manifest.permission.ACCESS_FINE_LOCATION))} Konum   " +
+            "${mark(granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION))} Her zaman   ${mark(bt)} Bluetooth   ${mark(nt)} Bildirim"
+
+        val d = db()
+        val at = p.getLong("osm_at", 0)
+        dataState.text = "OpenStreetMap: ${d.osm.size} nokta" +
+            (if (at > 0) " (güncelleme: ${DateFormat.getDateInstance().format(Date(at))})" else "") +
+            "\nKaydettiğim: ${d.mine.count { it.src == "mine" }} · Google simgesinden öğrenilen: ${d.mine.count { it.src == "auto" }}" +
+            (p.getString("osm_msg", null)?.let { "\n$it" } ?: "")
+
         val fi = p.getString("frame_info", null)
         diag.text = (p.getString("diag", "") ?: "") + (if (fi != null) "Yakalanan görüntü: $fi" else "")
+        if (d.mine.size != mineCount) renderMine()
     }
 
+    // ---------- izinler ----------
+
+    private fun askBasicPerms() {
+        val list = arrayListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 31) list.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
+        requestPermissions(list.toTypedArray(), 10)
+    }
+
+    private fun askBackground() {
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) { askBasicPerms(); return }
+        requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 11)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        renderBt(); refreshStatus()
+    }
+
+    // ---------- bluetooth ----------
+
+    @SuppressLint("MissingPermission")
+    private fun renderBt() {
+        btList.removeAllViews()
+        if (Build.VERSION.SDK_INT >= 31 && !granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            btList.addView(TextView(this).apply { text = "Önce Kurulum 2. adımdaki izni ver."; textSize = 15f })
+            return
+        }
+        val p = Prefs.get(this)
+        val sel = p.getStringSet("car_bt", emptySet()) ?: emptySet()
+        val devs = try {
+            getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices?.toList() ?: emptyList()
+        } catch (_: Throwable) { emptyList() }
+        if (devs.isEmpty()) {
+            btList.addView(TextView(this).apply { text = "Eşleşmiş Bluetooth cihazı bulunamadı (Bluetooth açık mı?)."; textSize = 15f })
+            return
+        }
+        for (d in devs.sortedBy { it.name ?: "" }) {
+            btList.addView(CheckBox(this).apply {
+                text = d.name ?: d.address; textSize = 16f
+                isChecked = d.address in sel
+                setOnCheckedChangeListener { _, c ->
+                    val s = HashSet(p.getStringSet("car_bt", emptySet()) ?: emptySet())
+                    if (c) s.add(d.address) else s.remove(d.address)
+                    p.edit().putStringSet("car_bt", s).apply()
+                }
+            })
+        }
+    }
+
+    // ---------- kayıtlı noktalar ----------
+
+    private var mineCount = -1
+
+    private fun renderMine() {
+        mineList.removeAllViews()
+        val d = db()
+        val list = d.mine.sortedByDescending { it.time }
+        mineCount = d.mine.size
+        if (list.isEmpty()) {
+            mineList.addView(TextView(this).apply { text = "Henüz kayıt yok."; textSize = 15f }); return
+        }
+        val fmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+        for (c in list.take(30)) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply {
+                text = (if (c.src == "auto") "Google simgesi · " else "Elle · ") + fmt.format(Date(c.time)) +
+                    "\n%.5f, %.5f".format(c.lat, c.lon)
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(Button(this).apply {
+                text = "Haritada"; isAllCaps = false
+                setOnClickListener {
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${c.lat},${c.lon}?q=${c.lat},${c.lon}"))) } catch (_: Throwable) {}
+                }
+            })
+            row.addView(Button(this).apply {
+                text = "Sil"; isAllCaps = false
+                setOnClickListener { d.removeMine(c.id); renderMine() }
+            })
+            mineList.addView(row)
+        }
+    }
+
+    // ---------- simgeler ----------
+
     private fun renderTemplates() {
-        list.removeAllViews()
+        tplList.removeAllViews()
         val files = Prefs.tplDir(this).listFiles { f -> f.name.endsWith(".png") }?.sortedBy { it.name } ?: emptyList()
         if (files.isEmpty()) {
-            list.addView(TextView(this).apply { text = "Henüz simge tanıtılmadı."; textSize = 15f; setTextColor(0xFFE4002B.toInt()) })
-            return
+            tplList.addView(TextView(this).apply { text = "Tanıtılmış simge yok."; textSize = 15f }); return
         }
         for (f in files) {
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
             }
             row.addView(ImageView(this).apply {
@@ -161,24 +312,21 @@ class MainActivity : Activity() {
                 scaleType = ImageView.ScaleType.FIT_CENTER
             })
             row.addView(TextView(this).apply {
-                text = "  " + Detector.labelOf(f)
-                textSize = 17f
+                text = "  " + Detector.labelOf(f); textSize = 17f
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             row.addView(Button(this).apply {
                 text = "Sil"; isAllCaps = false
                 setOnClickListener { f.delete(); Prefs.bump(this@MainActivity); renderTemplates() }
             })
-            list.addView(row)
+            tplList.addView(row)
         }
     }
 
     private fun pick(req: Int) {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-        }
-        startActivityForResult(i, req)
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
+        }, req)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -200,7 +348,7 @@ class MainActivity : Activity() {
                         val ms = System.currentTimeMillis() - t0
                         val thr = Prefs.get(this).getInt("thr", 80) / 100f
                         val verdict = if (r.score >= thr) "→ UYARIR ✓" else "→ uyarmaz"
-                        "En iyi eşleşme: ${r.label}  puan %.2f  (eşik %.2f) $verdict\nTarama süresi: $ms ms".format(r.score, thr)
+                        "En iyi eşleşme: ${r.label}  puan %.2f  (eşik %.2f) $verdict\nTarama: $ms ms".format(r.score, thr)
                     }
                 } catch (e: Throwable) { "Hata: ${e.message}" }
                 runOnUiThread { testRes.text = msg }
@@ -209,28 +357,27 @@ class MainActivity : Activity() {
     }
 
     private fun sayTest() {
-        val say = {
-            tts?.speak("Dikkat, ileride polis", TextToSpeech.QUEUE_FLUSH, null, "test")
-        }
+        val svc = RadarService.instance
+        if (svc != null) { svc.speak("1 kilometre sonra radar, limit 50"); return }
+        val say = { tts?.speak("1 kilometre sonra radar, limit 50", TextToSpeech.QUEUE_FLUSH, null, "test") }
         if (tts == null) {
             tts = TextToSpeech(this) { st ->
                 if (st == TextToSpeech.SUCCESS) {
                     tts?.setLanguage(Locale("tr", "TR"))
-                    tts?.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-                    )
+                    tts?.setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     say()
                 }
             }
         } else say()
     }
 
-    // --- küçük arayüz yardımcıları ---
+    // ---------- arayüz yardımcıları ----------
+
     private fun head(t: String, size: Float = 19f): TextView = TextView(this).apply {
         text = t; textSize = size; setTypeface(null, Typeface.BOLD)
-        setPadding(0, (18 * dp).toInt(), 0, (6 * dp).toInt())
+        setPadding(0, (20 * dp).toInt(), 0, (6 * dp).toInt())
     }.also { root.addView(it) }
 
     private fun text(t: String): TextView = TextView(this).apply {

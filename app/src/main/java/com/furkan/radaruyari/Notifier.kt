@@ -25,20 +25,32 @@ import kotlin.math.sin
  * yanıtla + okundu düğmeli) gösterdiği için uyarılar bu biçimde gönderilir.
  */
 object Notifier {
-    const val CH_FIXED = "fixed_v2"
-    const val CH_MOBILE = "mobile_v2"
+    const val CH_FIXED = "fixed_v3"
+    const val CH_MOBILE = "mobile_v3"
     const val FIXED_MS = 5_000L
     const val MOBILE_MS = 15_000L
     private var nextId = 100
 
+    /**
+     * Android Auto, hiç ses çıkarmayan bildirimleri sadece listeye atıyor, ekranda göstermiyor.
+     * Bu yüzden kanala boş (sessiz) bir ses dosyası veriyoruz: "sesli" sayılıyor ama hiçbir şey duyulmuyor.
+     */
+    private fun silentSound(c: Context): android.net.Uri =
+        android.net.Uri.parse("android.resource://${c.packageName}/raw/sessiz")
+
+    private val soundAttrs: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+
     fun channels(c: Context) {
         val nm = c.getSystemService(NotificationManager::class.java)
+        for (old in listOf("fixed_v1", "mobile_v1", "fixed_v2", "mobile_v2")) try { nm.deleteNotificationChannel(old) } catch (_: Throwable) {}
         nm.createNotificationChannel(NotificationChannel(CH_FIXED, "Sabit radar (sessiz)", NotificationManager.IMPORTANCE_HIGH).apply {
-            setSound(null, null); enableVibration(false)
+            setSound(silentSound(c), soundAttrs); enableVibration(false)
             description = "Sabit radarlar: 5 saniyelik sessiz yazı"
         })
         nm.createNotificationChannel(NotificationChannel(CH_MOBILE, "Seyyar radar / polis", NotificationManager.IMPORTANCE_HIGH).apply {
-            setSound(null, null); enableVibration(false)
+            setSound(silentSound(c), soundAttrs); enableVibration(false)
             enableLights(true); lightColor = Color.RED
             description = "Seyyar radar ve polis noktaları: 15 saniyelik sessiz kırmızı uyarı"
         })
@@ -50,8 +62,7 @@ object Notifier {
 
     private fun post(c: Context, text: String, mobile: Boolean) {
         val nm = c.getSystemService(NotificationManager::class.java)
-        // Eski sesli/titreşimli kanalları kaldır
-        for (old in listOf("fixed_v1", "mobile_v1")) try { nm.deleteNotificationChannel(old) } catch (_: Throwable) {}
+        channels(c)
         val id = nextId++
         if (nextId > 160) nextId = 100
         val me = Person.Builder().setName("Ben").build()

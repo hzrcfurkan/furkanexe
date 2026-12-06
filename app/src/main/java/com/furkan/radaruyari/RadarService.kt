@@ -103,10 +103,11 @@ class RadarService : AccessibilityService() {
             db.load()
             // İlk açılışta ya da 7 günde bir radar verisini tazele
             val p = Prefs.get(this)
-            if (db.osm.isEmpty() || System.currentTimeMillis() - p.getLong("osm_at", 0) > 7 * 86400000L) {
+            if (db.osm.isEmpty() || p.getInt("osm_ver", 0) < OSM_VER ||
+                System.currentTimeMillis() - p.getLong("osm_at", 0) > 7 * 86400000L) {
                 try {
                     val n = db.downloadOsm()
-                    p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n)
+                    p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n).putInt("osm_ver", OSM_VER)
                         .putString("osm_msg", "$n nokta indirildi").apply()
                 } catch (e: Throwable) {
                     p.edit().putString("osm_msg", e.message ?: "indirilemedi").apply()
@@ -148,7 +149,7 @@ class RadarService : AccessibilityService() {
             io.execute {
                 val msg = try {
                     val n = db.downloadOsm()
-                    p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n).apply()
+                    p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n).putInt("osm_ver", OSM_VER).apply()
                     "$n nokta indirildi"
                 } catch (e: Throwable) { e.message ?: "hata" }
                 p.edit().putString("osm_msg", msg).apply()
@@ -421,6 +422,7 @@ class RadarService : AccessibilityService() {
 
     companion object {
         const val REARM_MS = 8000L
+        const val OSM_VER = 2
         const val CH = "radar"
         const val NOTIF_ID = 7
         @Volatile var instance: RadarService? = null
@@ -460,7 +462,7 @@ object Alerts {
         stage.keys.retainAll(seen) // uzaklaşılan noktaları unut
         val c = best ?: return null
         stage[c.id] = if (bestNear) 2 else 1
-        val mobile = c.type == "police"
+        val mobile = c.type == "police" || c.type == "mobile"
         val dist = when {
             bestD < 150 -> "hemen ileride"
             bestD >= 950 -> "1 km"
@@ -478,7 +480,6 @@ class ActionReceiver : BroadcastReceiver() {
         when (i.action) {
             SAVE -> {
                 val msg = svc?.saveHere("mine") ?: "Servis kapalı"
-                if (msg.startsWith("Polis")) Notifier.beep(c, 1)
                 android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show()
             }
             DISMISS -> {

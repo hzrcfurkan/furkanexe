@@ -65,7 +65,7 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
 
         head("Radar Uyarı", 26f)
-        text("Android Auto'da Google Maps açıkken arka planda çalışır. Sabit radarları Android Auto ekranında 5 saniye sessiz yazıyla, seyyar radar/polis noktalarını bip sesi ve 15 saniyelik uyarıyla gösterir.")
+        text("Android Auto'da Google Maps açıkken arka planda çalışır. Ses çıkarmaz; radarları Android Auto ekranında yazıyla gösterir (sabit: 5 sn, seyyar/polis: 🔴 15 sn).")
         svcState = text("")
         status = text("")
         manualSw = switch("Şimdi başlat (Bluetooth beklemeden)", p.getBoolean("manual", false)) {
@@ -119,7 +119,7 @@ class MainActivity : Activity() {
                 Thread {
                     val msg = try {
                         val n = db().downloadOsm()
-                        p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n).apply()
+                        p.edit().putLong("osm_at", System.currentTimeMillis()).putInt("osm_n", n).putInt("osm_ver", RadarService.OSM_VER).apply()
                         "$n nokta indirildi"
                     } catch (e: Throwable) { e.message ?: "hata" }
                     p.edit().putString("osm_msg", msg).apply()
@@ -133,7 +133,7 @@ class MainActivity : Activity() {
         root.addView(mineList)
 
         head("Uyarıları dene")
-        text("Sabit radar: Android Auto'da 5 saniyelik sessiz yazı. Seyyar radar/polis: bip sesi + 15 saniyelik uyarı.")
+        text("Hiç ses yok. Sabit radar: 5 saniyelik yazı. Seyyar radar/polis: 🔴 ile 15 saniyelik yazı.")
         btn("Sabit radar uyarısını dene") { Notifier.channels(this); Notifier.fixed(this, "Radar 70 · 1 km") }
         btn("Seyyar radar uyarısını dene") { Notifier.channels(this); Notifier.mobile(this, "SEYYAR RADAR · 1 km") }
         switch("Uyarılar açık", p.getBoolean("enabled", true)) { p.edit().putBoolean("enabled", it).apply() }

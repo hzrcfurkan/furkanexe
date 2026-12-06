@@ -31,6 +31,7 @@ data class Cam(
         "average_end" -> "ortalama hız koridoru bitişi"
         "traffic_signals" -> "kırmızı ışık kamerası"
         "police" -> if (src == "auto") "polis noktası" else "kayıtlı polis noktası"
+        "mobile" -> "seyyar radar noktası"
         else -> "denetim noktası"
     }
 
@@ -41,6 +42,7 @@ data class Cam(
         "average_end" -> "Ortalama hız bitiyor"
         "traffic_signals" -> "Kırmızı ışık kamerası"
         "police" -> "Polis noktası"
+        "mobile" -> "Seyyar radar noktası"
         else -> "Denetim"
     }
 
@@ -249,7 +251,9 @@ class CameraDb(private val ctx: Context) {
             if (id in used) continue
             val t = tags(n)
             if (t.optString("highway") == "speed_camera") {
-                out.add(Cam("n$id", n.getDouble("lat"), n.getDouble("lon"), "maxspeed",
+                val txt = listOf("name", "description", "note", "fixme", "camera:type").joinToString(" ") { t.optString(it, "") }.lowercase()
+                val isMobile = Regex("mobil|seyyar|gezici|her zaman burada değil|temporary").containsMatchIn(txt)
+                out.add(Cam("n$id", n.getDouble("lat"), n.getDouble("lon"), if (isMobile) "mobile" else "maxspeed",
                     t.optString("maxspeed", ""),
                     Geo.parseDir(t.optString("direction", t.optString("camera:direction", "")))))
             }

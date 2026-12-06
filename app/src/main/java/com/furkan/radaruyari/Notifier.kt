@@ -25,8 +25,8 @@ import kotlin.math.sin
  * yanıtla + okundu düğmeli) gösterdiği için uyarılar bu biçimde gönderilir.
  */
 object Notifier {
-    const val CH_FIXED = "fixed_v1"
-    const val CH_MOBILE = "mobile_v1"
+    const val CH_FIXED = "fixed_v2"
+    const val CH_MOBILE = "mobile_v2"
     const val FIXED_MS = 5_000L
     const val MOBILE_MS = 15_000L
     private var nextId = 100
@@ -38,22 +38,20 @@ object Notifier {
             description = "Sabit radarlar: 5 saniyelik sessiz yazı"
         })
         nm.createNotificationChannel(NotificationChannel(CH_MOBILE, "Seyyar radar / polis", NotificationManager.IMPORTANCE_HIGH).apply {
-            setSound(null, null) // bip'i uygulama kendisi çalar (araba hoparlöründen)
-            enableVibration(true); vibrationPattern = longArrayOf(0, 300, 150, 300)
+            setSound(null, null); enableVibration(false)
             enableLights(true); lightColor = Color.RED
-            description = "Seyyar radar ve polis noktaları: bip + 15 saniyelik kırmızı uyarı"
+            description = "Seyyar radar ve polis noktaları: 15 saniyelik sessiz kırmızı uyarı"
         })
     }
 
     fun fixed(c: Context, text: String) = post(c, text, mobile = false)
 
-    fun mobile(c: Context, text: String) {
-        beep(c)
-        post(c, "🔴 $text", mobile = true)
-    }
+    fun mobile(c: Context, text: String) = post(c, "🔴 $text", mobile = true)
 
     private fun post(c: Context, text: String, mobile: Boolean) {
         val nm = c.getSystemService(NotificationManager::class.java)
+        // Eski sesli/titreşimli kanalları kaldır
+        for (old in listOf("fixed_v1", "mobile_v1")) try { nm.deleteNotificationChannel(old) } catch (_: Throwable) {}
         val id = nextId++
         if (nextId > 160) nextId = 100
         val me = Person.Builder().setName("Ben").build()

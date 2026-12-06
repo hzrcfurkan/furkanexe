@@ -34,6 +34,16 @@ data class Cam(
         else -> "denetim noktası"
     }
 
+    /** Android Auto'daki kısa yazı için. */
+    fun short(): String = when (type) {
+        "maxspeed" -> "Radar" + (if (maxspeed.isNotBlank()) " $maxspeed" else "")
+        "average_start" -> "Ortalama hız başlıyor" + (if (maxspeed.isNotBlank()) " $maxspeed" else "")
+        "average_end" -> "Ortalama hız bitiyor"
+        "traffic_signals" -> "Kırmızı ışık kamerası"
+        "police" -> "Polis noktası"
+        else -> "Denetim"
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("lat", lat); put("lon", lon); put("type", type)
         put("ms", maxspeed); if (dir != null) put("dir", dir.toDouble()); put("src", src); put("t", time)

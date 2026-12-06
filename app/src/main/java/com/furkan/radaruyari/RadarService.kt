@@ -20,17 +20,10 @@ import android.graphics.PixelFormat
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -39,7 +32,6 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -58,15 +50,6 @@ class RadarService : AccessibilityService() {
 
     lateinit var db: CameraDb
         private set
-
-    // --- ses ---
-    private var tts: TextToSpeech? = null
-    private var ttsOk = false
-    private var focusReq: AudioFocusRequest? = null
-    private val navAttrs: AudioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-        .build()
 
     // --- konum ---
     private var gpsOn = false
@@ -130,20 +113,7 @@ class RadarService : AccessibilityService() {
                 }
             }
         }
-        tts = TextToSpeech(this) { st ->
-            if (st == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("tr", "TR")) ?: TextToSpeech.LANG_NOT_SUPPORTED
-                ttsOk = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-                tts?.setAudioAttributes(navAttrs)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) { releaseFocus() }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) { releaseFocus() }
-                })
-                if (!ttsOk) status("Türkçe ses paketi yok: Ayarlar > Metin okuma çıkışı'ndan Türkçe'yi indir", true)
-            }
-        }
+        Notifier.channels(this)
         val f = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
@@ -164,7 +134,6 @@ class RadarService : AccessibilityService() {
         setGps(false)
         keepScreen(false)
         showNotif(false)
-        tts?.shutdown()
         exec.shutdownNow(); io.shutdownNow()
         super.onDestroy()
     }
@@ -290,9 +259,11 @@ class RadarService : AccessibilityService() {
         val h = heading ?: return
         if (l.speed < 2f) return // duruyoruz
         val far = Prefs.get(this).getInt("far_m", 1000).toDouble()
-        val r = Alerts.pick(db.near(l.latitude, l.longitude), l.latitude, l.longitude, h, far, stage) ?: return
-        speak(r)
-        Prefs.get(this).edit().putString("last_alert", "${DateFormat.getTimeInstance().format(Date())} · $r").apply()
+        val hit = Alerts.pick(db.near(l.latitude, l.longitude), l.latitude, l.longitude, h, far, stage) ?: return
+        if (hit.mobile) Notifier.mobile(this, hit.text)
+        else if (hit.first) Notifier.fixed(this, hit.text) // sabitlerde sadece ilk uyarı, sessiz
+        else return
+        Prefs.get(this).edit().putString("last_alert", "${DateFormat.getTimeInstance().format(Date())} · ${hit.text}").apply()
     }
 
     /** Bildirimdeki düğmeden ya da Google simgesinden: bulunduğun yeri polis noktası olarak kaydet. */
@@ -313,7 +284,7 @@ class RadarService : AccessibilityService() {
             lastSeen = now
             if (!alerted) {
                 alerted = true
-                speak(p.getString("phrase", "Dikkat, ileride %s")!!.replace("%s", r.label))
+                Notifier.mobile(this, "İleride ${r.label} (Google)")
                 p.edit().putString("last_alert",
                     "${DateFormat.getTimeInstance().format(Date())} · ekranda ${r.label} (%.2f, ekran $disp)".format(r.score)).apply()
                 pendingLearn = true
@@ -400,25 +371,6 @@ class RadarService : AccessibilityService() {
 
     // ================= ses, ekran, bildirim =================
 
-    fun speak(text: String) {
-        val am = getSystemService(AudioManager::class.java)
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(navAttrs).build()
-        am.requestAudioFocus(req)
-        focusReq = req
-        if (ttsOk) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "alert") else releaseFocus()
-        try {
-            getSystemService(Vibrator::class.java)
-                ?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 250, 120, 250), -1))
-        } catch (_: Throwable) {}
-    }
-
-    private fun releaseFocus() {
-        val r = focusReq ?: return
-        getSystemService(AudioManager::class.java).abandonAudioFocusRequest(r)
-        focusReq = null
-    }
-
     private fun keepScreen(on: Boolean) {
         val wm = getSystemService(WindowManager::class.java)
         if (on && overlay == null) {
@@ -480,10 +432,14 @@ class RadarService : AccessibilityService() {
  * stage: id -> 1 uzak uyarı yapıldı, 2 yakın uyarı yapıldı, 3 geçildi.
  */
 object Alerts {
-    fun pick(near: List<Cam>, lat: Double, lon: Double, h: Double, far: Double, stage: HashMap<String, Int>): String? {
+    /** first: bu nokta için ilk uyarı mı; mobile: seyyar radar/polis noktası mı */
+    data class Hit(val cam: Cam, val dist: Double, val first: Boolean, val mobile: Boolean, val text: String)
+
+    fun pick(near: List<Cam>, lat: Double, lon: Double, h: Double, far: Double, stage: HashMap<String, Int>): Hit? {
         var best: Cam? = null
         var bestD = Double.MAX_VALUE
         var bestNear = false
+        var bestFirst = false
         val seen = HashSet<String>()
         for (c in near) {
             val d = Geo.dist(lat, lon, c.lat, c.lon)
@@ -496,19 +452,22 @@ object Alerts {
             if (st == 0) {
                 // Uzakta dar açı (paralel yollara uyarmasın), yaklaştıkça geniş açı
                 val ok = (d <= far && ang <= 18) || (d <= 450 && ang <= 35)
-                if (ok && d < bestD) { best = c; bestD = d; bestNear = d <= 350 }
+                if (ok && d < bestD) { best = c; bestD = d; bestNear = d <= 350; bestFirst = true }
             } else if (st == 1 && d <= 300 && ang <= 40) {
-                if (d < bestD) { best = c; bestD = d; bestNear = true }
+                if (d < bestD) { best = c; bestD = d; bestNear = true; bestFirst = false }
             }
         }
         stage.keys.retainAll(seen) // uzaklaşılan noktaları unut
         val c = best ?: return null
         stage[c.id] = if (bestNear) 2 else 1
-        return when {
-            bestD < 150 -> "Dikkat, hemen ileride ${c.spoken()}"
-            bestD >= 950 -> "1 kilometre sonra ${c.spoken()}"
-            else -> "${((bestD + 50) / 100).toInt() * 100} metre sonra ${c.spoken()}"
+        val mobile = c.type == "police"
+        val dist = when {
+            bestD < 150 -> "hemen ileride"
+            bestD >= 950 -> "1 km"
+            else -> "${((bestD + 50) / 100).toInt() * 100} m"
         }
+        val text = if (mobile) "SEYYAR RADAR · $dist" else "${c.short()} · $dist"
+        return Hit(c, bestD, bestFirst, mobile, text)
     }
 }
 
@@ -519,8 +478,11 @@ class ActionReceiver : BroadcastReceiver() {
         when (i.action) {
             SAVE -> {
                 val msg = svc?.saveHere("mine") ?: "Servis kapalı"
-                svc?.speak(if (msg.startsWith("Polis")) "Kaydedildi" else msg)
+                if (msg.startsWith("Polis")) Notifier.beep(c, 1)
                 android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            DISMISS -> {
+                c.getSystemService(android.app.NotificationManager::class.java).cancel(i.getIntExtra("id", 0))
             }
             STOP -> {
                 svc?.pause()
@@ -532,5 +494,6 @@ class ActionReceiver : BroadcastReceiver() {
     companion object {
         const val SAVE = "com.furkan.radaruyari.SAVE"
         const val STOP = "com.furkan.radaruyari.STOP"
+        const val DISMISS = "com.furkan.radaruyari.DISMISS"
     }
 }

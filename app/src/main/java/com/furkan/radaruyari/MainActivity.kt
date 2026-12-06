@@ -8,14 +8,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
-import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.widget.Button
 import android.widget.CheckBox
@@ -30,7 +28,6 @@ import android.widget.TextView
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -46,7 +43,6 @@ class MainActivity : Activity() {
     private lateinit var diag: TextView
     private lateinit var manualSw: Switch
     private val h = Handler(Looper.getMainLooper())
-    private var tts: TextToSpeech? = null
     private var dp = 1f
     private var localDb: CameraDb? = null
 
@@ -69,7 +65,7 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
 
         head("Radar Uyarı", 26f)
-        text("Android Auto'da Google Maps açıkken arka planda çalışır; radar ve polis noktalarını önceden araba hoparlöründen söyler.")
+        text("Android Auto'da Google Maps açıkken arka planda çalışır. Sabit radarları Android Auto ekranında 5 saniye sessiz yazıyla, seyyar radar/polis noktalarını bip sesi ve 15 saniyelik uyarıyla gösterir.")
         svcState = text("")
         status = text("")
         manualSw = switch("Şimdi başlat (Bluetooth beklemeden)", p.getBoolean("manual", false)) {
@@ -87,6 +83,13 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
         text("Xiaomi/Poco için şart: Pil tasarrufu → \"Kısıtlama yok\", Otomatik başlatma → açık.")
+        btn("5) Android Auto ayarlarını aç") {
+            try { startActivity(Intent("com.google.android.projection.gearhead.SETTINGS").setPackage("com.google.android.projection.gearhead")) }
+            catch (_: Throwable) {
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.google.android.projection.gearhead"))) } catch (_: Throwable) {}
+            }
+        }
+        text("Uygulama Play Store'dan gelmediği için Android Auto yazılarını göstermez, bunu bir kez açman lazım: Android Auto ayarlarında en alttaki \"Sürüm\" yazısına 10 kez dokun → sağ üst ⋮ → Geliştirici ayarları → \"Bilinmeyen kaynaklar\"ı aç. Ayrıca Android Auto ayarlarında \"Bildirimleri göster\" açık olsun.")
 
         head("Arabanın Bluetooth'u")
         text("Arabaya bağlanınca kendiliğinden başlaması için arabanın Bluetooth adını işaretle (Android Auto da bu bağlantıyı kullanır).")
@@ -129,8 +132,10 @@ class MainActivity : Activity() {
         mineList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(mineList)
 
-        head("Ses")
-        btn("Sesi dene") { sayTest() }
+        head("Uyarıları dene")
+        text("Sabit radar: Android Auto'da 5 saniyelik sessiz yazı. Seyyar radar/polis: bip sesi + 15 saniyelik uyarı.")
+        btn("Sabit radar uyarısını dene") { Notifier.channels(this); Notifier.fixed(this, "Radar 70 · 1 km") }
+        btn("Seyyar radar uyarısını dene") { Notifier.channels(this); Notifier.mobile(this, "SEYYAR RADAR · 1 km") }
         switch("Uyarılar açık", p.getBoolean("enabled", true)) { p.edit().putBoolean("enabled", it).apply() }
 
         head("Google simgesi takibi (deneme)")
@@ -175,7 +180,6 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() { h.removeCallbacks(refresher); super.onPause() }
-    override fun onDestroy() { tts?.shutdown(); super.onDestroy() }
 
     // ---------- durum ----------
 
@@ -354,23 +358,6 @@ class MainActivity : Activity() {
                 runOnUiThread { testRes.text = msg }
             }.start()
         }
-    }
-
-    private fun sayTest() {
-        val svc = RadarService.instance
-        if (svc != null) { svc.speak("1 kilometre sonra radar, limit 50"); return }
-        val say = { tts?.speak("1 kilometre sonra radar, limit 50", TextToSpeech.QUEUE_FLUSH, null, "test") }
-        if (tts == null) {
-            tts = TextToSpeech(this) { st ->
-                if (st == TextToSpeech.SUCCESS) {
-                    tts?.setLanguage(Locale("tr", "TR"))
-                    tts?.setAudioAttributes(AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    say()
-                }
-            }
-        } else say()
     }
 
     // ---------- arayüz yardımcıları ----------
